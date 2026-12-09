@@ -69,7 +69,7 @@ input,select{font:inherit;color:var(--ink)}
 .chk{width:34px;height:34px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;font-weight:800;flex:none;color:var(--brand-ink)}
 .chk.on{background:var(--brand);border-color:var(--brand)}
 .rn{flex:1;min-width:0}
-.rn span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rn>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rn small{color:var(--muted);font-size:.75rem}
 .ra{font-weight:700}
 .row.done .rn span{color:var(--muted)}
@@ -106,6 +106,11 @@ input,select{font:inherit;color:var(--ink)}
 .warnbox{background:#fef3c7;color:#78350f;border-radius:12px;padding:10px;font-size:.85rem;margin-top:10px}
 @media (prefers-color-scheme:dark){.warnbox{background:#3a2e0b;color:#fde68a}}
 
+.pend{display:flex;align-items:center;gap:8px;width:100%;text-align:start;background:#fef3c7;color:#78350f;font-weight:600;border:1px solid #f59e0b}
+.pend span{margin-inline-start:auto;font-size:.8rem;opacity:.8}
+@media (prefers-color-scheme:dark){.pend{background:#3a2e0b;color:#fde68a;border-color:#92400e}}
+details summary{cursor:pointer;color:var(--brand);margin-top:10px}
+details ol{padding-inline-start:20px;font-size:.88rem;color:var(--muted)}
 /* sheet */
 .ov{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;display:flex;align-items:flex-end;opacity:0;transition:opacity .2s}
 .ov.show{opacity:1}
@@ -177,7 +182,7 @@ const parseISO=s=>{const [y,m,d]=s.split('-').map(Number);return new Date(y,m-1,
 /* ================== الحالة ================== */
 const cfg=window.APP_CONFIG||{};
 let sb=null;
-const S={user:null,startDay:23,templates:[],months:[],monthKey:null,items:[],txs:[],tab:'home',logFilter:'all'};
+const S={user:null,settings:{},inbox:[],startDay:23,templates:[],months:[],monthKey:null,items:[],txs:[],tab:'home',logFilter:'all'};
 const uid=()=>S.user.id;
 
 function period(key,startDay=S.startDay){
@@ -234,8 +239,15 @@ async function loadAll(){
     sb.from('budget_items').select('*').order('sort').order('created_at'),
     sb.from('months').select('*').order('month_key',{ascending:false})
   ]);
-  const st=await chk(s); S.startDay=st?.start_day||23;
+  let st=await chk(s);
+  if(!st){
+    await chk(await sb.from('settings').upsert({user_id:uid(),start_day:23}));
+    st=await chk(await sb.from('settings').select('*').maybeSingle());
+  }
+  S.settings=st||{}; S.startDay=st?.start_day||23;
   S.templates=await chk(t); S.months=await chk(m);
+  try{ S.inbox=await chk(await sb.from('sms_inbox').select('*').order('created_at',{ascending:false}).limit(60)); }
+  catch(e){ S.inbox=[]; }
   if(!S.monthKey||!allKeys().includes(S.monthKey)){
     const ck=currentKey();
     S.monthKey=ck;
@@ -256,7 +268,8 @@ async function startMonth(key){
   const p=period(key);
   await chk(await sb.from('months').upsert({user_id:uid(),month_key:key,start_date:isoDate(p.start),end_date:isoDate(p.end)}));
   const rows=S.templates.filter(t=>t.active&&(!t.end_month||key<=t.end_month)).map((t,i)=>({
-    user_id:uid(),month_key:key,template_id:t.id,name:t.name,kind:t.kind,amount:t.amount,icon:t.icon||'',sort:t.sort??i}));
+    user_id:uid(),month_key:key,template_id:t.id,name:t.name,kind:t.kind,amount:t.amount,icon:t.icon||'',sort:t.sort??i,
+    paid:!!t.auto_paid,paid_amount:t.auto_paid?t.amount:null,paid_at:t.auto_paid?new Date().toISOString():null}));
   if(rows.length) await chk(await sb.from('month_items').insert(rows));
   S.monthKey=key;
   await reloadAll();
@@ -295,7 +308,7 @@ function render(){
   document.querySelectorAll('#tb button').forEach(b=>b.classList.toggle('on',b.dataset.id===S.tab));
   renderHeader();
   const m=$('#main');
-  m.innerHTML=({home:renderHome,log:renderLog,report:renderReport,settings:renderSettings})[S.tab]();
+  m.innerHTML=({home:()=>pendingBanner()+renderHome(),log:renderLog,report:renderReport,settings:renderSettings})[S.tab]();
 }
 function renderHeader(){
   const keys=allKeys(), i=keys.indexOf(S.monthKey), mt=monthTitle(S.monthKey);
@@ -319,8 +332,15 @@ function noMonthView(){
     <div class="btns"><button class="btn primary" data-act="startMonth">ابدأ هذا الشهر</button></div></div>`;
 }
 
-function fixedRow(i,savingMode){
-  const lbl=i.paid?(savingMode?'تم التحويل':'تم الدفع'):(savingMode?'لم يُحوَّل':'لم يُدفع');
+function pendingBanner(){
+  const n=S.inbox.filter(i=>i.status==='pending').length; if(!n) return '';
+  return `<button class="card pend" data-act="openPending">📩 <b>${toAr(n)}</b> ${n===1?'عملية بانتظار':'عمليات بانتظار'} التصنيف<span>اضغط للتصنيف ›</span></button>`;
+}
+function fixedRow(i,mode){
+  const L={saving:['تم التحويل','لم يُحوَّل'],income:['تم الاستلام','لم ينزل بعد']}[mode]||['تم الدفع','لم يُدفع'];
+  const when=i.paid&&i.paid_at?' · '+fmtDay(new Date(i.paid_at)):'';
+  const diff=i.paid&&i.paid_amount!=null&&Number(i.paid_amount)!==Number(i.amount)?' · فعلياً '+fmt(i.paid_amount):'';
+  const lbl=(i.paid?L[0]:L[1])+when+diff;
   return `<div class="row ${i.paid?'done':''}">
     <button class="chk ${i.paid?'on':''}" data-act="togglePaid" data-id="${i.id}" aria-label="تبديل">${i.paid?'✓':''}</button>
     <div class="rn" data-act="editItem" data-id="${i.id}"><span>${esc(i.icon)} ${esc(i.name)}</span><small>${lbl}</small></div>
@@ -371,11 +391,11 @@ function renderHome(){
 
   // الادخار
   if(sv.length){
-    h+=`<div class="card"><h3>🏦 الادخار <small>${moneyU(c.savePaid)} من ${moneyU(c.saveTotal)}</small></h3>${sv.map(i=>fixedRow(i,true)).join('')}</div>`;
+    h+=`<div class="card"><h3>🏦 الادخار <small>${moneyU(c.savePaid)} من ${moneyU(c.saveTotal)}</small></h3>${sv.map(i=>fixedRow(i,'saving')).join('')}</div>`;
   }
   // الدخل
   h+=`<div class="card"><h3>💵 الدخل <small>${moneyU(c.income)}</small></h3>`;
-  h+=inc.map(i=>`<div class="row"><div class="rn" data-act="editItem" data-id="${i.id}"><span>${esc(i.icon)} ${esc(i.name)}</span><small>اضغط للتعديل</small></div><div class="ra">${moneyU(i.amount)}</div></div>`).join('')||`<div class="empty">لا يوجد دخل</div>`;
+  h+=inc.map(i=>fixedRow(i,'income')).join('')||`<div class="empty">لا يوجد دخل</div>`;
   h+=`</div>`;
   h+=`<button class="btn" data-act="newItem">＋ إضافة بند لهذا الشهر فقط</button>`;
   return h;
@@ -394,8 +414,9 @@ function renderLog(){
   list.forEach(t=>{
     if(t.spent_on!==day){day=t.spent_on; h+=`<div class="logday">${fmtDay(parseISO(day))}</div>`;}
     const it=map[t.month_item_id]||{};
-    h+=`<div class="row"><div class="rn"><span>${esc(it.icon||'')} ${esc(it.name||'—')}</span>${t.note?`<small>${esc(t.note)}</small>`:''}</div>
-      <div class="ra">${moneyU(t.amount)}</div><button class="ed" data-act="delTx" data-id="${t.id}" aria-label="حذف">🗑</button></div>`;
+    const neg=Number(t.amount)<0;
+    h+=`<div class="row"><div class="rn"><span>${t.source==='sms'?'🤖 ':''}${esc(it.icon||'')} ${esc(it.name||'—')}</span>${t.note?`<small>${esc(t.note)}</small>`:''}</div>
+      <div class="ra ${neg?'pos':''}">${neg?'+':''}${moneyU(Math.abs(t.amount))}</div><button class="ed" data-act="delTx" data-id="${t.id}" aria-label="حذف">🗑</button></div>`;
   });
   return h+`</div>`;
 }
@@ -441,6 +462,26 @@ function renderReport(){
     </div>`;
 }
 
+/* ---- رسائل البنك ---- */
+function smsSection(){
+  const s=S.settings||{};
+  const ST={recorded:'✅',pending:'⏳',ignored:'🚫',unparsed:'❓'};
+  const list=S.inbox.slice(0,10).map(r=>`<div class="row"><div class="rn"><span>${ST[r.status]||''} ${r.direction==='credit'?'إيداع':r.direction==='debit'?'خصم':'غير مفهومة'} ${r.amount!=null?moneyU(r.amount):''}</span><small style="white-space:normal;${r.status==='unparsed'?'direction:ltr;text-align:left':''}">${esc(r.status==='unparsed'?r.raw:(r.note||r.merchant_key||''))}</small></div>${r.status==='unparsed'?`<button class="ed" data-act="delInbox" data-id="${r.id}" aria-label="حذف">🗑</button>`:''}</div>`).join('')||`<div class="empty" style="padding:8px">لم تصل رسائل بعد</div>`;
+  return `<div class="card"><h3>📩 رسائل البنك التلقائية</h3>
+    <label class="field" style="margin-top:0"><span>آخر أرقام الحساب المراد تسجيله (مثال: 94919)</span><input id="acc" type="text" inputmode="numeric" dir="ltr" value="${esc(s.account_suffix||'')}"></label>
+    ${s.account_suffix?'':'<div class="warnbox">لم تحدد الحساب بعد — سيُسجَّل أي حساب تصله رسالة منه.</div>'}
+    <div class="btns" style="grid-template-columns:1fr 1fr 1fr">
+      <button class="btn sm" data-act="copy" data-id="url">نسخ الرابط</button>
+      <button class="btn sm" data-act="copy" data-id="key">نسخ المفتاح</button>
+      <button class="btn sm" data-act="copy" data-id="token">نسخ الرمز</button></div>
+    <details><summary>خطوات إعداد اختصار الآيفون</summary><ol>
+      <li>تطبيق الاختصارات ← الأتمتة ← جديد ← رسالة.</li>
+      <li>المرسل: اختر اسم البنك. ثم "تشغيل فوري" وعطّل "إشعار عند التشغيل".</li>
+      <li>أضف إجراء "الحصول على محتويات URL": الرابط = (نسخ الرابط)، الطريقة POST.</li>
+      <li>الرؤوس: <b dir="ltr">apikey</b> = (نسخ المفتاح)، و<b dir="ltr">Content-Type</b> = <b dir="ltr">application/json</b>.</li>
+      <li>نص الطلب JSON: <b dir="ltr">p_token</b> = (نسخ الرمز)، و<b dir="ltr">p_text</b> = متغير "Shortcut Input" (نص الرسالة).</li></ol></details>
+    <h3 style="margin-top:14px">آخر الرسائل</h3>${list}</div>`;
+}
 /* ---- الإعدادات ---- */
 function renderSettings(){
   let h=`<div class="card"><h3>يوم بداية الشهر المالي</h3>
@@ -454,6 +495,7 @@ function renderSettings(){
       <div class="rn"><span>${esc(t.icon)} ${esc(t.name)}</span><small>${t.active?'':'متوقف · '}${t.end_month?'ينتهي '+esc(t.end_month):'مستمر'}</small></div><div class="ra">${moneyU(t.amount)}</div></div>`).join('')||`<div class="empty" style="padding:8px">—</div>`;
     h+=`<button class="btn sm" style="margin-top:8px" data-act="newTpl" data-id="${k}">＋ إضافة</button></div>`;
   });
+  h+=smsSection();
   h+=`<div class="warnbox">تعديل القوالب يؤثر على الأشهر القادمة فقط. لتعديل الشهر الحالي اضغط على البند من الرئيسية.</div>
     <div class="btns" style="margin-top:14px"><button class="btn danger" data-act="logout">تسجيل الخروج (${esc(S.user.email||'')})</button></div>`;
   return h;
@@ -482,6 +524,37 @@ function addExpense(preId){
     toast(`تم ✓ — المتبقي في ${it.name}: ${fmt(left)} ر.ع`);
   });
   save.onclick=go; amt.addEventListener('keydown',e=>{if(e.key==='Enter')go()});
+}
+
+async function copyText(v){
+  try{await navigator.clipboard.writeText(v);toast('تم النسخ ✓');}
+  catch(e){prompt('انسخ النص:',v);}
+}
+function pendingSheet(){
+  const pend=S.inbox.filter(i=>i.status==='pending').slice().reverse();
+  const r=pend[0]; if(!r){closeSheet();return;}
+  const deb=r.direction==='debit', tp=S.templates.filter(t=>t.active);
+  const grp=(kind,title)=>{const l=tp.filter(t=>t.kind===kind);
+    return l.length?`<div class="logday">${title}</div><div class="chips" style="margin-top:4px">${l.map(t=>`<button class="chip" data-tpl="${t.id}">${esc(t.icon)} ${esc(t.name)}</button>`).join('')}</div>`:'';};
+  const o=openSheet(`<h3>${deb?'🔻 خصم':'🔺 إيداع'} ${moneyU(r.amount)}</h3>
+    <div style="text-align:center;color:var(--muted);font-size:.85rem">${esc(r.merchant_key||'بدون اسم')}${r.txn_date?' · '+fmtDay(parseISO(r.txn_date)):''}${pend.length>1?` · ويليها ${toAr(pend.length-1)}`:''}</div>
+    <div class="logday" style="direction:ltr;text-align:left;unicode-bidi:plaintext;font-size:.72rem;opacity:.8">${esc(r.raw)}</div>
+    ${deb?grp('variable','سجّله كمصروف في'):grp('income','سجّله كدخل / راتب')}
+    ${deb?grp('fixed','أو سداد بند ثابت'):grp('variable','أو تعويض (يُخصم من مصروف)')}
+    ${deb?grp('saving','أو تحويل للادخار'):''}
+    <div class="chips">${deb?'':'<button class="chip" data-tpl="__extra">➕ دخل إضافي جديد</button>'}<button class="chip" data-tpl="__ignore">🚫 تجاهل</button></div>
+    ${deb?'':'<label class="field"><span>اسم الدخل الإضافي (اختياري)</span><input id="xn" type="text"></label>'}
+    ${r.merchant_key?`<label class="chk-line"><input type="checkbox" id="rem" ${deb?'checked':''}><span>تذكّر هذا الاسم للمرات القادمة</span></label>`:''}`);
+  o.querySelectorAll('[data-tpl]').forEach(b=>b.onclick=async()=>{
+    if(o.dataset.busy) return; o.dataset.busy='1';
+    const tpl=b.dataset.tpl, rem=!!$('#rem',o)?.checked;
+    try{
+      const args=tpl==='__ignore'?{p_inbox:r.id,p_action:'ignore',p_remember:false}
+        :{p_inbox:r.id,p_action:'assign',p_template:tpl==='__extra'?null:tpl,p_remember:rem,p_name:$('#xn',o)?.value.trim()||null};
+      await chk(await sb.rpc('resolve_sms',args));
+      await reloadAll(); toast('تم ✓'); pendingSheet();
+    }catch(e){ toast(errMsg(e),true); o.dataset.busy=''; }
+  });
 }
 
 function itemSheet(it){
@@ -532,16 +605,17 @@ function tplSheet(t,kind){
     <label class="field"><span>المبلغ الشهري (ر.ع)</span><input id="a" type="text" inputmode="decimal" value="${d.amount?esc(fmt(d.amount).replace('٬','')):''}"></label>
     <label class="field"><span>رمز (إيموجي اختياري)</span><input id="i" type="text" value="${esc(d.icon)}"></label>
     <label class="field"><span>آخر شهر يظهر فيه (اختياري — للجمعيات والأقساط المنتهية)</span><input id="e" type="month" value="${esc(d.end_month||'')}"></label>
+    <label class="chk-line"><input type="checkbox" id="ap" ${d.auto_paid?'checked':''}><span>يُخصم تلقائياً من الراتب (قسط) — يُعلَّم مدفوعاً مع بداية كل شهر</span></label>
     ${isNew?(hasMonth?`<label class="chk-line"><input type="checkbox" id="addm" checked><span>أضفه للشهر الحالي أيضاً</span></label>`:''):
       `<label class="chk-line"><input type="checkbox" id="act" ${d.active?'checked':''}><span>فعّال (يدخل في الأشهر الجديدة)</span></label>`}
     <div class="btns"><button class="btn primary" id="save">حفظ</button>${isNew?'':'<button class="btn danger" id="del">حذف البند</button>'}</div>`);
   $('#save',o).onclick=function(){guard(this,async()=>{
     const n=$('#n',o).value.trim(); if(!n){toast('اكتب الاسم',true);this.disabled=false;return;}
-    const row={name:n,kind:$('#k',o).value,amount:parseNum($('#a',o).value),icon:$('#i',o).value.trim(),end_month:$('#e',o).value||null};
+    const row={name:n,kind:$('#k',o).value,amount:parseNum($('#a',o).value),icon:$('#i',o).value.trim(),end_month:$('#e',o).value||null,auto_paid:$('#ap',o).checked};
     if(isNew){
       row.user_id=uid(); row.active=true; row.sort=Math.max(0,...S.templates.map(x=>x.sort||0))+1;
       const r=await chk(await sb.from('budget_items').insert(row).select().single());
-      if($('#addm',o)?.checked) await chk(await sb.from('month_items').insert({user_id:uid(),month_key:S.monthKey,template_id:r.id,name:row.name,kind:row.kind,amount:row.amount,icon:row.icon,sort:row.sort}));
+      if($('#addm',o)?.checked) await chk(await sb.from('month_items').insert({user_id:uid(),month_key:S.monthKey,template_id:r.id,name:row.name,kind:row.kind,amount:row.amount,icon:row.icon,sort:row.sort,paid:row.auto_paid,paid_amount:row.auto_paid?row.amount:null}));
     }else{
       row.active=$('#act',o).checked;
       await chk(await sb.from('budget_items').update(row).eq('id',t.id));
@@ -563,7 +637,7 @@ async function seed(){
     ['variable','بترول',90,'⛽'],['variable','راشن البيت',70,'🛒'],['variable','أكل خارج + استمتاع',75,'🍔'],
     ['variable','طوارئ وصيانة',70,'🛠'],['variable','الطفل',25,'👶'],['variable','حلاقة + غسيل سيارة',10,'✂️'],
     ['saving','ادخار صندوق الطوارئ',121,'🏦']];
-  await chk(await sb.from('budget_items').insert(T.map((t,i)=>({user_id:uid(),kind:t[0],name:t[1],amount:t[2],icon:t[3],sort:i+1,active:true}))));
+  await chk(await sb.from('budget_items').insert(T.map((t,i)=>({user_id:uid(),kind:t[0],name:t[1],amount:t[2],icon:t[3],sort:i+1,active:true,auto_paid:['قرض البيت','القرض الشخصي'].includes(t[1])}))));
   await loadAll(); toast('تمت إضافة البنود ✓ — الآن ابدأ الشهر');
   S.tab='home'; await loadMonth(); render();
 }
@@ -622,6 +696,9 @@ const acts={
   editTpl:(id)=>tplSheet(S.templates.find(t=>t.id===id)),
   newTpl:(id)=>tplSheet(null,id),
   logout:async()=>{ if(confirm('تسجيل الخروج؟')) await sb.auth.signOut(); },
+  openPending:()=>pendingSheet(),
+  copy:(id)=>copyText({url:(cfg.SUPABASE_URL||'').replace(/\/$/,'')+'/rest/v1/rpc/ingest_sms',key:cfg.SUPABASE_ANON_KEY,token:S.settings?.ingest_token}[id]||''),
+  delInbox:async(id)=>{ await chk(await sb.from('sms_inbox').delete().eq('id',id)); await reloadAll(); },
   exportPDF:()=>printReport(),
   exportCSV:()=>shareFile(`ميزانية-${S.monthKey}.csv`,new Blob([csvText()],{type:'text/csv;charset=utf-8'})),
   exportHTML:()=>shareFile(`تقرير-${S.monthKey}.html`,new Blob([reportDoc()],{type:'text/html;charset=utf-8'}))
@@ -639,6 +716,16 @@ document.addEventListener('change',async e=>{
     }catch(err){toast(errMsg(err),true);}
   }
 });
+document.addEventListener('change',async e=>{
+  if(e.target.id==='acc'){
+    const v=e.target.value.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g,'');
+    try{
+      await chk(await sb.from('settings').upsert({user_id:uid(),account_suffix:v||null}));
+      S.settings.account_suffix=v||null; toast('تم الحفظ ✓'); render();
+    }catch(err){toast(errMsg(err),true);}
+  }
+});
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&S.user&&!$('#ov')) reloadAll().catch(()=>{}); });
 window.addEventListener('online',()=>show('#offline',false));
 window.addEventListener('offline',()=>show('#offline',true));
 
