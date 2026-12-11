@@ -162,6 +162,14 @@ button:active:not(:disabled){transform:scale(.96)}
 .rep h1{font-size:1.1rem;margin:0 0 2px}
 .rep h2{font-size:.95rem;margin:18px 0 6px;color:var(--brand)}
 .rep p.s{color:var(--muted);margin:0 0 6px;font-size:.85rem}
+.alrow{display:grid;grid-template-columns:1fr 92px 30px;gap:6px;margin-top:8px;align-items:center}
+.alrow select,.alrow input{padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font:inherit;color:var(--ink);width:100%;min-width:0}
+.alrow .aname{grid-column:1/-1}
+.alrow .rm{color:var(--bad);font-size:1.1rem}
+.remline{display:flex;justify-content:space-between;background:var(--brand-soft);color:var(--brand);border-radius:12px;padding:10px 12px;margin:10px 0;font-weight:700}
+.remline.bad{background:#fee2e2;color:#991b1b}
+.closed{border-inline-start:4px solid var(--brand)}
+.closed .al{display:flex;justify-content:space-between;gap:8px;padding:5px 0;font-size:.9rem}
 /* auth */
 #auth{max-width:420px;margin:0 auto;padding:60px 20px}
 #auth h1{text-align:center;color:var(--brand);margin:0 0 4px}
@@ -223,7 +231,7 @@ const parseISO=s=>{const [y,m,d]=s.split('-').map(Number);return new Date(y,m-1,
 /* ================== الحالة ================== */
 const cfg=window.APP_CONFIG||{};
 let sb=null;
-const S={user:null,settings:{},inbox:[],xfers:[],startDay:23,templates:[],months:[],monthKey:null,items:[],txs:[],tab:'home',logFilter:'all'};
+const S={user:null,settings:{},inbox:[],xfers:[],closes:[],closeReady:true,startDay:23,templates:[],months:[],monthKey:null,items:[],txs:[],tab:'home',logFilter:'all'};
 const uid=()=>S.user.id;
 
 function period(key,startDay=S.startDay){
@@ -251,6 +259,11 @@ function periodOf(key){ // يستخدم تواريخ الشهر المخزنة �
   return period(key);
 }
 
+function prevKey(k){const [y,m]=k.split('-').map(Number);const d=new Date(y,m-2,1);return `${d.getFullYear()}-${pad(d.getMonth()+1)}`;}
+function monthLabel(k){const p=period(k);return `${MN[p.start.getMonth()]} ${toAr(p.start.getFullYear())}`;}
+const closeOf=k=>S.closes.find(c=>c.month_key===k);
+function carryIn(){const c=closeOf(prevKey(S.monthKey)); return c?(c.allocations||[]).filter(a=>a.kind==='carry'&&Number(a.amount)>0):[];}
+
 /* ================== الحساب ================== */
 function calc(){
   const it=S.items, sum=a=>a.reduce((x,y)=>x+Number(y.amount||0),0);
@@ -261,8 +274,10 @@ function calc(){
   const spentBy={}, adj={};
   S.txs.forEach(t=>{spentBy[t.month_item_id]=(spentBy[t.month_item_id]||0)+Number(t.amount)});
   S.xfers.forEach(t=>{adj[t.month_item_id]=(adj[t.month_item_id]||0)-Number(t.amount)});   // النقل بين البنود
-  const budgetOf=i=>Number(i.amount||0)+(adj[i.id]||0);
-  const c={spentBy,adj,budgetOf,income:sum(inc),fixedTotal:sum(fx),fixedPaid:paidSum(fx),fixedUnpaid:unpaidSum(fx),
+  const carry=carryIn(), carryTotal=carry.reduce((a,x)=>a+Number(x.amount),0), carryBy={};
+  carry.forEach(x=>{if(x.template_id) carryBy[x.template_id]=(carryBy[x.template_id]||0)+Number(x.amount);});
+  const budgetOf=i=>Number(i.amount||0)+(adj[i.id]||0)+(i.kind==='variable'&&i.template_id?(carryBy[i.template_id]||0):0);
+  const c={spentBy,adj,budgetOf,carry,carryTotal,carryBy,income:sum(inc)+carryTotal,fixedTotal:sum(fx),fixedPaid:paidSum(fx),fixedUnpaid:unpaidSum(fx),
     saveTotal:sum(sv),savePaid:paidSum(sv),saveUnpaid:unpaidSum(sv),varBudget:vr.reduce((a,i)=>a+budgetOf(i),0)};
   c.varSpent=vr.reduce((a,i)=>a+(spentBy[i.id]||0),0);
   c.varLeft=c.varBudget-c.varSpent;
@@ -291,6 +306,8 @@ async function loadAll(){
   S.templates=await chk(t); S.months=await chk(m);
   try{ S.inbox=await chk(await sb.from('sms_inbox').select('*').order('created_at',{ascending:false}).limit(60)); }
   catch(e){ S.inbox=[]; }
+  try{ S.closes=await chk(await sb.from('month_closes').select('*')); S.closeReady=true; }
+  catch(e){ S.closes=[]; S.closeReady=false; }
   if(!S.monthKey||!allKeys().includes(S.monthKey)){
     const ck=currentKey();
     S.monthKey=ck;
@@ -423,6 +440,7 @@ function renderHome(){
     <div class="lb">المتبقي من الراتب</div>
     <div class="big ${c.balance<0?'neg':''}">${money(c.balance)}</div>
     <div class="sub">بعد الالتزامات القادمة: ${moneyU(c.free)}</div>
+    ${c.carryTotal>0?`<div class="sub">يشمل ${moneyU(c.carryTotal)} مرحّلة من ${esc(monthLabel(prevKey(S.monthKey)))}</div>`:''}
     ${daily?`<div class="sub" style="margin-top:4px">${daily}</div>`:''}
     <div class="stats">
       <div><b>${money(c.varLeft)}</b>متبقي المتغير</div>
@@ -439,11 +457,11 @@ function renderHome(){
   h+=`<div class="card"><h3>🛍 المصاريف المتغيرة <small>${moneyU(c.varSpent)} من ${moneyU(c.varBudget)}</small></h3>`;
   if(!vr.length) h+=`<div class="empty">لا توجد بنود متغيرة</div>`;
   vr.forEach(i=>{
-    const sp=c.spentBy[i.id]||0, bud=c.budgetOf(i), left=bud-sp, pct=bud>0?sp/bud:(sp>0?2:0), moved=c.adj[i.id]||0;
+    const sp=c.spentBy[i.id]||0, bud=c.budgetOf(i), left=bud-sp, pct=bud>0?sp/bud:(sp>0?2:0), moved=c.adj[i.id]||0, crd=(i.template_id&&c.carryBy[i.template_id])||0;
     h+=`<div class="vc"><div class="bd" data-act="addExpense" data-id="${i.id}">
       <div class="top"><span class="nm">${esc(i.icon)} ${esc(i.name)}</span><span class="left ${left<0?'neg':''}">${money(left)}</span></div>
       <div class="bar"><i class="${pct>1?'bad':pct>.8?'warn':''}" style="width:${Math.min(100,pct*100)}%"></i></div>
-      <div class="of"><span>صُرف ${money(sp)}</span><span>من ${money(bud)}${Math.abs(moved)>0.0005?` <small>(${moved>0?'+':'−'}${money(Math.abs(moved))} منقول)</small>`:''}</span></div></div>
+      <div class="of"><span>صُرف ${money(sp)}</span><span>من ${money(bud)}${Math.abs(moved)>0.0005?` <small>(${moved>0?'+':'−'}${money(Math.abs(moved))} منقول)</small>`:''}${crd>0?` <small>(+${money(crd)} مرحّل)</small>`:''}</span></div></div>
       <button class="plus" data-act="addExpense" data-id="${i.id}" aria-label="إضافة مصروف">+</button>
       <button class="ed" data-act="editItem" data-id="${i.id}" aria-label="تعديل">✎</button></div>`;
   });
@@ -460,9 +478,11 @@ function renderHome(){
   }
   // الدخل
   h+=`<div class="card"><h3>💵 الدخل <small>${moneyU(c.income)}</small></h3>`;
-  h+=inc.map(i=>fixedRow(i,'income')).join('')||`<div class="empty">لا يوجد دخل</div>`;
+  if(c.carry.length) h+=`<div class="row"><span class="chk on">↩</span><div class="rn"><span>مرحّل من ${esc(monthLabel(prevKey(S.monthKey)))}</span><small>${c.carry.map(x=>esc(x.name||'رصيد حر')+' '+fmt(x.amount)).join(' · ')}</small></div><div class="ra">${moneyU(c.carryTotal)}</div></div>`;
+  h+=inc.map(i=>fixedRow(i,'income')).join('')||(c.carry.length?'':`<div class="empty">لا يوجد دخل</div>`);
   h+=`</div>`;
-  h+=`<button class="btn" data-act="newItem">＋ إضافة بند لهذا الشهر فقط</button>`;
+  h+=closeCard();
+  h+=`<button class="btn" style="margin-top:10px" data-act="newItem">＋ إضافة بند لهذا الشهر فقط</button>`;
   return h;
 }
 
@@ -519,7 +539,7 @@ function reportMarkup(){
     <tr class="sum"><td>المتبقي من الراتب</td><td class="${c.balance<0?'neg':''}">${moneyU(c.balance)}</td></tr>
     <tr><td>ثوابت لم تُدفع بعد</td><td>${moneyU(c.fixedUnpaid)}</td></tr>
     <tr><td>ادخار لم يُحوَّل بعد</td><td>${moneyU(c.saveUnpaid)}</td></tr></tbody></table>`;
-  h+=`<h2>الدخل</h2><table><tbody>${by('income').map(i=>`<tr><td>${esc(i.name)}</td><td>${moneyU(i.amount)}</td></tr>`).join('')||'<tr><td>—</td><td></td></tr>'}</tbody></table>`;
+  h+=`<h2>الدخل</h2><table><tbody>${by('income').map(i=>`<tr><td>${esc(i.name)}</td><td>${moneyU(i.amount)}</td></tr>`).join('')+c.carry.map(x=>`<tr><td>↩️ مرحّل من ${esc(monthLabel(prevKey(S.monthKey)))}${x.name?' ← '+esc(x.name):''}</td><td>${moneyU(x.amount)}</td></tr>`).join('')||'<tr><td>—</td><td></td></tr>'}</tbody></table>`;
   h+=`<h2>المصاريف الثابتة</h2><table><thead><tr><th>البند</th><th>الحالة</th><th>المبلغ</th></tr></thead><tbody>${
     by('fixed').map(i=>`<tr><td>${esc(i.name)}</td><td>${i.paid?'مدفوع':'لم يُدفع'}</td><td>${moneyU(i.amount)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td>المجموع</td><td></td><td>${moneyU(c.fixedTotal)}</td></tr></tfoot></table>`;
@@ -530,6 +550,8 @@ function reportMarkup(){
     <tfoot><tr><td>المجموع</td><td>${money(c.varBudget)}</td><td>${money(c.varSpent)}</td><td>${money(c.varLeft)}</td></tr></tfoot></table>`;
   if(S.txs.length) h+=`<h2>سجل المصروفات</h2><table><thead><tr><th>التاريخ</th><th>البند</th><th>المبلغ</th></tr></thead><tbody>${
     S.txs.map(t=>`<tr><td>${fmtDay(parseISO(t.spent_on))}</td><td>${esc(map[t.month_item_id]?.name||'—')}${t.note?' — '+esc(t.note):''}</td><td>${moneyU(t.amount)}</td></tr>`).join('')}</tbody></table>`;
+  const cl=closeOf(S.monthKey);
+  if(cl) h+=`<h2>إغلاق الشهر — المتبقي ${moneyU(cl.leftover)}</h2><table><tbody>${(cl.allocations||[]).map(a=>`<tr><td>${a.kind==='saving'?'ادخار ← ':a.kind==='carry'?'مرحّل للشهر القادم ← ':''}${esc(a.name||'')}</td><td>${moneyU(a.amount)}</td></tr>`).join('')}</tbody></table>`;
   const xg=xferGroups();
   if(xg.length) h+=`<h2>النقل بين البنود</h2><table><thead><tr><th>التاريخ</th><th>التفاصيل</th><th>المبلغ</th></tr></thead><tbody>${xg.map(x=>`<tr><td>${fmtDay(parseISO(x.spent_on))}</td><td>${esc(x.note||'')}</td><td>${moneyU(x.amount)}</td></tr>`).join('')}</tbody></table>`;
   return h;
@@ -644,6 +666,65 @@ function transferSheet(toId){
     const base={user_id:uid(),month_key:S.monthKey,note,spent_on:d,source:'transfer',inbox_id:g};
     await chk(await sb.from('transactions').insert([{...base,month_item_id:f,amount:a},{...base,month_item_id:t,amount:-a}]));
     closeSheet(); await loadMonth(); render(); toast(`تم نقل ${fmt(a)} ر.ع ✓`);
+  })};
+}
+
+function closeCard(){
+  const cl=closeOf(S.monthKey);
+  if(!cl) return `<button class="btn" data-act="closeMonth">🔒 إغلاق الشهر وتوزيع المتبقي</button>`;
+  const L={saving:'🏦 ادخار ←',carry:'↪️ مرحّل للشهر القادم ←',keep:'▫️'};
+  return `<div class="card closed"><h3>🔒 تم إغلاق هذا الشهر <small>متبقي ${moneyU(cl.leftover)}</small></h3>
+    ${(cl.allocations||[]).map(a=>`<div class="al"><span>${L[a.kind]||''} ${esc(a.name||'')}</span><b>${moneyU(a.amount)}</b></div>`).join('')||'<div class="al"><span>لا توزيعات</span></div>'}
+    <button class="btn sm" style="margin-top:8px" data-act="reopenMonth">إلغاء الإغلاق</button></div>`;
+}
+function closeMonthSheet(){
+  if(!S.closeReady) return toast('شغّل ملف schema_close.sql في سبابيس أولاً',true);
+  const c=calc(), free=Math.round(c.free*1000)/1000;
+  const vr=S.items.filter(i=>i.kind==='variable'&&i.template_id), savT=S.templates.filter(t=>t.kind==='saving'&&t.active);
+  const opts=savT.map(t=>`<option value="sv:${t.id}">🏦 ادخار ← ${esc(t.name)}</option>`).join('')
+    +`<option value="sv:new">🏦 ادخار ← وجهة أخرى (اكتب الاسم)</option>`
+    +vr.map(i=>`<option value="cy:${i.template_id}">↪️ ترحيل للشهر القادم ← ${esc(i.name)}</option>`).join('')
+    +`<option value="cy:free">↪️ ترحيل للشهر القادم ← رصيد حر</option>`;
+  const lefts=S.items.filter(i=>i.kind==='variable').map(i=>({n:i.name,v:c.budgetOf(i)-(c.spentBy[i.id]||0)})).filter(x=>x.v>0.0005);
+  const o=openSheet(`<h3>🔒 إغلاق ${esc(monthTitle(S.monthKey).t)}</h3>
+    <div class="remline"><span>المتبقي الفعلي للتوزيع</span><span class="m">${fmt(free)} ر.ع</span></div>
+    ${lefts.length?`<div style="color:var(--muted);font-size:.8rem">متبقي من البنود: ${lefts.map(x=>esc(x.n)+' '+fmt(x.v)).join(' · ')}</div>`:''}
+    <div id="rows"></div>
+    <button class="btn sm" style="margin-top:10px" id="addrow">＋ إضافة توزيع</button>
+    <div class="remline" id="rl"><span>غير موزّع (يبقى بدون تخصيص)</span><span class="m" id="rv"></span></div>
+    <div class="btns"><button class="btn primary" id="save">إغلاق الشهر</button></div>`);
+  const rows=$('#rows',o);
+  const upd=()=>{
+    const sum=[...rows.querySelectorAll('.aamt')].reduce((a,i)=>a+parseNum(i.value),0), rest=free-sum;
+    $('#rv',o).textContent=fmt(rest)+' ر.ع'; $('#rl',o).classList.toggle('bad',rest<-0.0005);
+  };
+  const addRow=(amount)=>{
+    const d=document.createElement('div'); d.className='alrow';
+    d.innerHTML=`<select class="adest">${opts}</select><input class="aamt" type="text" inputmode="decimal" placeholder="المبلغ" value="${amount>0?String(Math.round(amount*1000)/1000):''}"><button class="rm" aria-label="حذف">✕</button><input class="aname hidden" type="text" placeholder="اسم وجهة الادخار">`;
+    d.querySelector('.adest').onchange=e=>d.querySelector('.aname').classList.toggle('hidden',e.target.value!=='sv:new');
+    d.querySelector('.aamt').oninput=upd; d.querySelector('.rm').onclick=()=>{d.remove();upd();};
+    rows.appendChild(d); upd();
+  };
+  addRow(free>0?free:0);
+  $('#addrow',o).onclick=()=>addRow(0);
+  $('#save',o).onclick=function(){guard(this,async()=>{
+    const rs=[...rows.querySelectorAll('.alrow')].map(r=>({v:$('.adest',r).value,a:parseNum($('.aamt',r).value),n:$('.aname',r).value.trim()})).filter(r=>r.a>0);
+    const sum=rs.reduce((a,r)=>a+r.a,0);
+    if(sum>free+0.0005&&!confirm('مجموع التوزيع أكبر من المتبقي الفعلي. متابعة؟')){this.disabled=false;return;}
+    const allocs=[];
+    for(const r of rs){
+      if(r.v.startsWith('sv:')){
+        const tpl=r.v==='sv:new'?null:S.templates.find(t=>t.id===r.v.slice(3)), name=tpl?tpl.name:(r.n||'ادخار');
+        const ins=await chk(await sb.from('month_items').insert({user_id:uid(),month_key:S.monthKey,template_id:null,name:`${name} (من متبقي الشهر)`,kind:'saving',amount:r.a,icon:'🏦',sort:900+allocs.length,paid:true,paid_amount:r.a,paid_at:new Date().toISOString()}).select().single());
+        allocs.push({kind:'saving',name,amount:r.a,item_id:ins.id});
+      }else{
+        const tid=r.v.slice(3), tpl=tid==='free'?null:S.templates.find(t=>t.id===tid);
+        allocs.push({kind:'carry',template_id:tpl?tpl.id:null,name:tpl?tpl.name:'رصيد حر',amount:r.a});
+      }
+    }
+    const rest=free-sum; if(rest>0.0005) allocs.push({kind:'keep',name:'بدون تخصيص',amount:Math.round(rest*1000)/1000});
+    await chk(await sb.from('month_closes').upsert({user_id:uid(),month_key:S.monthKey,leftover:free,allocations:allocs,closed_at:new Date().toISOString()}));
+    closeSheet(); await reloadAll(); toast('تم إغلاق الشهر ✓');
   })};
 }
 
@@ -782,11 +863,13 @@ function csvText(){
   add('تقرير ميزانية',mt.t); add('الفترة',mt.s); add();
   add('الملخص'); add('الدخل',c.income); add('الثوابت المدفوعة',c.fixedPaid); add('الادخار المحوّل',c.savePaid);
   add('المصروفات المتغيرة',c.varSpent); add('المتبقي من الراتب',c.balance); add('ثوابت لم تُدفع',c.fixedUnpaid); add('ادخار لم يُحوَّل',c.saveUnpaid); add();
-  add('الدخل'); add('البند','المبلغ'); by('income').forEach(i=>add(i.name,i.amount)); add();
+  add('الدخل'); add('البند','المبلغ'); by('income').forEach(i=>add(i.name,i.amount)); c.carry.forEach(x=>add('مرحّل من '+monthLabel(prevKey(S.monthKey))+(x.name?' ← '+x.name:''),x.amount)); add();
   add('المصاريف الثابتة'); add('البند','الحالة','المبلغ'); by('fixed').forEach(i=>add(i.name,i.paid?'مدفوع':'لم يُدفع',i.amount)); add();
   add('الادخار'); add('البند','الحالة','المبلغ'); by('saving').forEach(i=>add(i.name,i.paid?'تم التحويل':'لم يُحوَّل',i.amount)); add();
   add('المصاريف المتغيرة'); add('البند','المخصص','صُرف','المتبقي'); by('variable').forEach(i=>{const s=c.spentBy[i.id]||0;add(i.name,c.budgetOf(i),s,c.budgetOf(i)-s)}); add();
   add('سجل المصروفات'); add('التاريخ','البند','المبلغ','ملاحظة'); S.txs.forEach(t=>add(t.spent_on,map[t.month_item_id]?.name||'',t.amount,t.note));
+  const cl=closeOf(S.monthKey);
+  if(cl){add();add('إغلاق الشهر','المتبقي',cl.leftover);(cl.allocations||[]).forEach(a=>add(a.kind==='saving'?'ادخار':a.kind==='carry'?'ترحيل':'بدون تخصيص',a.name,a.amount));}
   return '﻿'+R.join('\r\n');
 }
 function printReport(){
@@ -819,6 +902,19 @@ const acts={
   newTpl:(id)=>tplSheet(null,id),
   logout:async()=>{ if(confirm('تسجيل الخروج؟')) await sb.auth.signOut(); },
   openPending:()=>pendingSheet(),
+  closeMonth:()=>{
+    const p=periodOf(S.monthKey), today=new Date(); today.setHours(0,0,0,0);
+    const left=Math.round((p.end-today)/864e5);
+    if(S.monthKey===currentKey()&&left>0&&!confirm(`الشهر لم ينتهِ بعد (يتبقى ${toAr(left)} يوم). تبي تغلقه الآن؟`)) return;
+    closeMonthSheet();
+  },
+  reopenMonth:async()=>{
+    if(!confirm('إلغاء الإغلاق؟ سيُحذف الادخار المسجّل من المتبقي ويُلغى الترحيل.')) return;
+    const cl=closeOf(S.monthKey), ids=((cl&&cl.allocations)||[]).filter(a=>a.item_id).map(a=>a.item_id);
+    if(ids.length) await chk(await sb.from('month_items').delete().in('id',ids));
+    await chk(await sb.from('month_closes').delete().eq('month_key',S.monthKey));
+    await reloadAll(); toast('تم إلغاء الإغلاق');
+  },
   transfer:(id)=>transferSheet(id),
   refreshAll:async()=>{await reloadAll();toast('تم التحديث ✓');},
   delXfer:async(g)=>{ if(!confirm('التراجع عن هذا النقل؟'))return;
