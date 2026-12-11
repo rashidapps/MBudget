@@ -1,5 +1,5 @@
 // Service worker: يخزّن ملفات التطبيق للفتح السريع، والبيانات دائماً من الشبكة
-const CACHE = 'budget-v1';
+const CACHE = 'budget-v2';
 const ASSETS = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 
 self.addEventListener('install', e => {
