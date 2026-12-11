@@ -1034,9 +1034,10 @@ function renderDash(){
   // top places
   const idT={}; cur.items.forEach(i=>idT[i.id]=i);
   const aggm={};
-  cur.txs.forEach(t=>{ const it=idT[t.month_item_id]; if(!it||it.kind!=='variable') return; const nm=(t.note||'').replace(/^تعويض:\s*/,'').trim()||it.name; const o=aggm[nm]=aggm[nm]||{n:nm,v:0,c:0,cat:it.name}; o.v+=Number(t.amount); o.c++; });
+  cur.txs.forEach(t=>{ const it=idT[t.month_item_id]; if(!it||it.kind!=='variable') return; const nm=(t.note||'').replace(/^تعويض:\s*/,'').trim(); const o=aggm[it.id]=aggm[it.id]||{n:it.name,v:0,c:0,m:{}}; o.v+=Number(t.amount); o.c++; if(nm&&nm!==it.name) o.m[nm]=(o.m[nm]||0)+Number(t.amount); });
+  Object.values(aggm).forEach(o=>{ o.cat=Object.entries(o.m).filter(e=>e[1]>0).sort((x,y)=>y[1]-x[1]).slice(0,3).map(e=>e[0]).join('، '); });
   const top=Object.values(aggm).filter(x=>x.v>0).sort((a,b)=>b.v-a.v).slice(0,6), tmx=top.length?top[0].v:1;
-  if(top.length) h+=`<div class="card"><h3>أكثر الجهات صرفاً <small>هذا الشهر</small></h3>${top.map(x=>`<div class="topv"><div class="tn"><span dir="auto">${esc(x.n)}</span><small>${esc(x.cat)} · ${toAr(x.c)} ${x.c===1?'عملية':'عمليات'}</small></div><b>${moneyU(x.v)}</b><div class="tb"><i style="width:${x.v/tmx*100}%"></i></div></div>`).join('')}</div>`;
+  if(top.length) h+=`<div class="card"><h3>أكثر الفئات صرفاً <small>هذا الشهر</small></h3>${top.map(x=>`<div class="topv"><div class="tn"><span dir="auto">${esc(x.n)}</span><small>${toAr(x.c)} ${x.c===1?'عملية':'عمليات'}${x.cat?' · '+esc(x.cat):''}</small></div><b>${moneyU(x.v)}</b><div class="tb"><i style="width:${x.v/tmx*100}%"></i></div></div>`).join('')}</div>`;
   // savings
   const sv=(S.hist.keys||[]).filter(k=>monthRow(k)).slice(0,6).reverse().map(k=>({k,v:calcFor(k).c.savePaid}));
   const svTotal=sv.reduce((a,x)=>a+x.v,0), svMax=Math.max(...sv.map(x=>x.v),1);
